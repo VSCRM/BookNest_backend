@@ -56,16 +56,19 @@ RUN chmod +x bin/*
 RUN mkdir -p /app
 COPY --from=auth-build /build/target/auth-service-*.jar /app/auth-service.jar
 
+COPY --from=caddy:2 /usr/bin/caddy /usr/bin/caddy
+COPY combined/Caddyfile /etc/caddy/Caddyfile
+
 COPY combined/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-EXPOSE 3000 9000
+EXPOSE 3000 9000 10000
 
 # No `-f`: auth-service doesn't have Spring Actuator wired in, so a plain
 # 401/404 from it is still proof the process is up and accepting
 # connections — only an actual connection failure (refused/timeout) should
 # fail this check.
 HEALTHCHECK --interval=10s --timeout=3s --start-period=30s --retries=5 \
-  CMD curl -sf http://localhost:3000/up >/dev/null && curl -s -o /dev/null http://localhost:9000/ || exit 1
+  CMD curl -sf http://localhost:${PORT:-3000}/up >/dev/null && curl -s -o /dev/null http://localhost:9000/ || exit 1
 
 ENTRYPOINT ["/entrypoint.sh"]

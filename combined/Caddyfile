@@ -1,0 +1,17 @@
+# Render exposes only the port from $PORT, so Caddy listens there and routes:
+#   auth endpoints  -> Spring Boot auth-service (:9000)
+#   everything else -> Rails (:3000)
+{
+	admin off
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+:{$PORT:10000} {
+	@auth path /api/auth/* /oauth2/* /login/oauth2/*
+	reverse_proxy @auth localhost:9000 {
+		header_up X-Forwarded-Proto https
+	}
+	reverse_proxy localhost:3000
+}
