@@ -7,7 +7,7 @@
 #   3. SHA-256 checksums for both
 #
 # Run from the repository root (next to docker-compose.yml):
-#   ./pack-release.sh 1.1.0
+#   ./pack-release.sh 1.1.1
 #
 # Optional environment variables:
 #   PLATFORM=linux/amd64   build for a specific CPU architecture (e.g. on an Apple
@@ -19,14 +19,14 @@
 #                          workflow, which pushes ghcr.io/vscrm/booknest-backend:v<VERSION>.
 #
 # Examples:
-#   ./pack-release.sh 1.1.0                           # tag locally + build files
-#   PUSH_TAG=1 ./pack-release.sh 1.1.0                # + push the tag
-#   PUSH_TAG=1 GH_RELEASE=1 ./pack-release.sh 1.1.0   # + publish the release
+#   ./pack-release.sh 1.1.1                           # tag locally + build files
+#   PUSH_TAG=1 ./pack-release.sh 1.1.1                # + push the tag
+#   PUSH_TAG=1 GH_RELEASE=1 ./pack-release.sh 1.1.1   # + publish the release
 
 set -euo pipefail
 
 VERSION="${1:-1.0}"
-VERSION="${VERSION#v}"                       # accept both "1.1.0" and "v1.1.0"
+VERSION="${VERSION#v}"                       # accept both "1.1.1" and "v1.1.1"
 TAG="v${VERSION}"
 IMAGE="booknest-backend:${VERSION}"
 GHCR_IMAGE="ghcr.io/vscrm/booknest-backend:${TAG}"

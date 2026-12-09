@@ -98,11 +98,16 @@ module Api
         def assign_cover_image!(book)
           upload = params.dig(:book, :cover_image)
           if upload.present?
-            filename = "#{SecureRandom.uuid}#{File.extname(upload.original_filename.to_s).downcase}"
-            dest_dir = Rails.root.join("public", "uploads", "covers")
-            FileUtils.mkdir_p(dest_dir)
-            File.binwrite(dest_dir.join(filename), upload.read)
-            book.cover_image_url = "#{request.base_url}/uploads/covers/#{filename}"
+            if CloudinaryUploader.configured?
+              book.cover_image_url = CloudinaryUploader.upload(upload)
+            else
+              # Local dev fallback (files are lost on Render redeploys).
+              filename = "#{SecureRandom.uuid}#{File.extname(upload.original_filename.to_s).downcase}"
+              dest_dir = Rails.root.join("public", "uploads", "covers")
+              FileUtils.mkdir_p(dest_dir)
+              File.binwrite(dest_dir.join(filename), upload.read)
+              book.cover_image_url = "#{request.base_url}/uploads/covers/#{filename}"
+            end
           elsif ActiveModel::Type::Boolean.new.cast(params.dig(:book, :remove_cover_image))
             book.cover_image_url = nil
           end
