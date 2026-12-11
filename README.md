@@ -64,6 +64,7 @@ notifications, fraud detection, …) that wants to react to them later.
     - [Spring Boot — `auth-service` (`http://localhost:9000`)](#spring-boot--auth-service-httplocalhost9000)
   - [🔐 Authentication Flow](#-authentication-flow)
   - [🧪 The Ruby Playground](#-the-ruby-playground)
+  - [🖼️ Book covers](#️-book-covers)
   - [🗄️ Database \& Neon Setup](#️-database--neon-setup)
     - [1. Create the Neon project and databases](#1-create-the-neon-project-and-databases)
     - [2. Point the backend at Neon](#2-point-the-backend-at-neon)
@@ -98,19 +99,20 @@ monolith:
   carts, orders, saved books — and never issues credentials itself. It
   trusts a `booknest_jwt` cookie signed by `auth-service`, using it to
   find-or-create a thin **shadow `User` row** keyed by email — just enough of
-  a local record to attach a cart or an order to. A legacy Rails
-  session/`bcrypt` login path still exists for a handful of
-  pre-existing/seeded accounts (e.g. the admin), but it is not the primary
-  path for shoppers. It also hosts a small **sandboxed Ruby code-execution
-  API** used by a separate learning-playground frontend.
+  a local record to attach a cart or an order to. Rails has no login of its
+  own: there is no login route and no session user, so without a valid JWT
+  cookie the caller is a guest (guests can still use a session-based cart).
+  It also hosts a small **sandboxed Ruby code-execution API** used by a
+  separate learning-playground frontend, and stores uploaded book covers
+  (on Cloudinary when configured — see [Book covers](#️-book-covers)).
 - **`auth-service`** (Spring Boot) owns real identity: registration, password
   hashing (bcrypt), login, refresh, Google OAuth2, and password-reset codes.
   It is the only service with write access to the `users` table backing
   authentication, and the only service that talks to Kafka.
 - **Kafka** decouples "something happened to a user" from any consumer that
   might care later — `auth-service` fires and forgets with a fast
-  (`max.block.ms: 2000`) publish so authentication never blocks on a broker
-  being unavailable.
+  (`max.block.ms: 3000`, set in `KafkaProducerConfig`) publish so
+  authentication never blocks on a broker being unavailable.
 
 ---
 
@@ -144,8 +146,8 @@ see [Database & Neon Setup](#️-database--neon-setup).)
 
 Finally, `auth-service` publishes user lifecycle events (registration,
 successful login, failed login) to **Apache Kafka** running in KRaft mode. The
-publish is fire-and-forget with a two-second cap, so authentication keeps
-working even when no broker is reachable. Kafka is the only supporting
+publish is fire-and-forget with a three-second cap (`max.block.ms: 3000`), so
+authentication keeps working even when no broker is reachable. Kafka is the only supporting
 container the stack still runs alongside the combined backend container.
 
 ---
@@ -169,14 +171,25 @@ outbound NTP/UDP-123 is blocked), correcting absolute drift as well.
 
 ```
 combined/
+├── Caddyfile       # Reverse proxy used only when PORT is set (Render and
+│                     similar hosts that expose a single port): /api/auth/*,
+│                     /oauth2/* and /login/oauth2/* -> auth-service (:9000),
+│                     everything else -> Rails (:3000).
 ├── Dockerfile      # Multi-stage: builds the auth-service jar (Maven), then
 │                     assembles a runtime image with Ruby (Rails) + a JRE
-│                     (auth-service jar), running both processes.
+│                     (auth-service jar) + Caddy, running all processes.
 └── entrypoint.sh   # Syncs the clock, runs `rails db:prepare`, then starts
-                      auth-service and Rails as two background processes in
-                      the same container, forwarding signals to both and
-                      bringing the whole container down if either one dies.
+                      auth-service and Rails (and Caddy when PORT is set) as
+                      background processes in the same container, forwarding
+                      signals to all of them and bringing the whole container
+                      down if any one dies.
 ```
+
+**Single-port hosts (Render).** When the `PORT` environment variable is set to
+something other than `3000` — which is what Render does — the entrypoint also
+starts Caddy on that port and routes by path as described above, so the one
+public port reaches both services. Without `PORT` (plain `docker compose`)
+Caddy is not started and ports `3000` and `9000` are published directly.
 
 On every start the entrypoint also runs `bin/rails db:prepare` against the
 configured database, which is what creates and updates the shop tables in Neon
@@ -201,7 +214,7 @@ one-command stack or a simple single-host deployment.
 | [pg](https://github.com/ged/ruby-pg)                                                                                                                      | ~> 1.5  | PostgreSQL adapter — connects to Neon when `RAILS_ENV=production`      |
 | [Puma](https://github.com/puma/puma)                                                                                                                      | >= 5.0  | Application server                                                     |
 | [jwt](https://github.com/jwt/ruby-jwt)                                                                                                                    | ~> 2.9  | Verifies HS256 JWTs issued by `auth-service`                           |
-| [bcrypt](https://github.com/codahale/bcrypt-ruby)                                                                                                         | ~> 3.1  | Password hashing for the legacy/seeded local-session accounts          |
+| [bcrypt](https://github.com/codahale/bcrypt-ruby)                                                                                                         | ~> 3.1  | `has_secure_password`: stores a random, unusable hash on shadow users  |
 | [rack-cors](https://github.com/cyu/rack-cors)                                                                                                             |    —    | CORS for the React storefront's cross-origin requests                  |
 | [rubocop](https://rubocop.org/)                                                                                                                           |    —    | Static analysis — also powers the "Lint" action of the Ruby playground |
 | [jbuilder](https://github.com/rails/jbuilder)                                                                                                             |    —    | JSON view templates (available; most JSON responses are built inline)  |
@@ -227,12 +240,14 @@ one-command stack or a simple single-host deployment.
 
 ### Infrastructure
 
-| Technology                                                                             | Purpose                                                                                    |
-| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| [Docker](https://www.docker.com/) / [Docker Compose](https://docs.docker.com/compose/) | Runs the combined backend container and Kafka (plus an optional local Postgres)            |
-| [Apache Kafka](https://kafka.apache.org/) (KRaft mode)                                 | Event bus for auth lifecycle events — no ZooKeeper required                                |
-| [Neon](https://neon.tech/) (serverless PostgreSQL)                                     | Primary database — hosts both `booknest_auth` and `booknest_shop`; free tier, SSL required |
-| [PostgreSQL 16](https://www.postgresql.org/) (`postgres:16-alpine`)                    | _Optional_ local stand-in for Neon (fully offline development)                             |
+| Technology                                                                             | Purpose                                                                                            |
+| -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| [Docker](https://www.docker.com/) / [Docker Compose](https://docs.docker.com/compose/) | Runs the combined backend container and Kafka (plus an optional local Postgres)                    |
+| [Apache Kafka](https://kafka.apache.org/) (KRaft mode)                                 | Event bus for auth lifecycle events — no ZooKeeper required (image pinned in `docker-compose.yml`) |
+| [Caddy](https://caddyserver.com/)                                                      | Reverse proxy built into the combined image; started only when `PORT` is set (Render)              |
+| [Cloudinary](https://cloudinary.com/) _(optional)_                                     | Permanent storage for uploaded book covers; called over HTTPS from `cloudinary_uploader.rb`        |
+| [Neon](https://neon.tech/) (serverless PostgreSQL)                                     | Primary database — hosts both `booknest_auth` and `booknest_shop`; free tier, SSL required         |
+| [PostgreSQL 16](https://www.postgresql.org/) (`postgres:16-alpine`)                    | _Optional_ local stand-in for Neon (fully offline development)                                     |
 
 ---
 
@@ -240,29 +255,29 @@ one-command stack or a simple single-host deployment.
 
 ### Rails — `BookNest/backend` (`http://localhost:8080`)
 
-| Method   | Endpoint                                 |     Auth      | Description                                                                              |
-| -------- | ---------------------------------------- | :-----------: | ---------------------------------------------------------------------------------------- |
-| `GET`    | `/api/v1/books`                          |       —       | Catalog list — supports `?q=`, `?genre=`, `?sort=asc\|desc`, `?locale=en\|uk`            |
-| `GET`    | `/api/v1/books/:id`                      |       —       | Single book detail                                                                       |
-| `GET`    | `/api/v1/admin/books`                    |   🛡️ Admin    | Full (non-localized) catalog for the admin table                                         |
-| `POST`   | `/api/v1/admin/books`                    |   🛡️ Admin    | Create a book (`multipart/form-data` for the optional cover image)                       |
-| `PATCH`  | `/api/v1/admin/books/:id`                |   🛡️ Admin    | Update a book                                                                            |
-| `DELETE` | `/api/v1/admin/books/:id`                |   🛡️ Admin    | Delete a book (blocked with `book_has_orders` if it appears in existing orders)          |
-| `GET`    | `/api/v1/cart`                           | Guest or user | Current cart (guest carts are session-based)                                             |
-| `POST`   | `/api/v1/cart/items`                     | Guest or user | Add an item to the cart                                                                  |
-| `PATCH`  | `/api/v1/cart/items/:book_id`            | Guest or user | Update an item's quantity                                                                |
-| `DELETE` | `/api/v1/cart/items/:book_id`            | Guest or user | Remove an item from the cart                                                             |
-| `GET`    | `/api/v1/orders`                         |  ✅ Required  | Current user's order history                                                             |
-| `GET`    | `/api/v1/orders/:id`                     |  ✅ Required  | Single order detail (scoped to the caller — never another user's order)                  |
-| `POST`   | `/api/v1/orders`                         |  ✅ Required  | Checkout — converts the current cart into an order                                       |
-| `GET`    | `/api/v1/users/:username/saved`          |  ✅ Required  | Saved books ("wishlist") for the authenticated user                                      |
-| `POST`   | `/api/v1/users/:username/saved`          |  ✅ Required  | Save a book                                                                              |
-| `DELETE` | `/api/v1/users/:username/saved/:book_id` |  ✅ Required  | Remove a saved book                                                                      |
-| `POST`   | `/api/v1/playground/execute`             |       —       | Sandboxed execution of a Ruby snippet (see [The Ruby Playground](#-the-ruby-playground)) |
-| `POST`   | `/api/v1/playground/lint`                |       —       | RuboCop lint of a Ruby snippet                                                           |
-| `GET`    | `/welcome`                               |       —       | A hidden, animated easter-egg page — not linked from any menu                            |
-| `GET`    | `/api`                                   |       —       | Redirects to the Swagger/OpenAPI UI (`/docs/index.html`)                                 |
-| `GET`    | `/up`                                    |       —       | Rails health check                                                                       |
+| Method   | Endpoint                                 |     Auth      | Description                                                                                           |
+| -------- | ---------------------------------------- | :-----------: | ----------------------------------------------------------------------------------------------------- |
+| `GET`    | `/api/v1/books`                          |       —       | Catalog list — supports `?q=`, `?genre=`, `?sort=asc\|desc`, `?locale=en\|uk`                         |
+| `GET`    | `/api/v1/books/:id`                      |       —       | Single book detail                                                                                    |
+| `GET`    | `/api/v1/admin/books`                    |   🛡️ Admin    | Full (non-localized) catalog for the admin table                                                      |
+| `POST`   | `/api/v1/admin/books`                    |   🛡️ Admin    | Create a book (`multipart/form-data` for the optional cover image — see [Book covers](#️-book-covers)) |
+| `PATCH`  | `/api/v1/admin/books/:id`                |   🛡️ Admin    | Update a book                                                                                         |
+| `DELETE` | `/api/v1/admin/books/:id`                |   🛡️ Admin    | Delete a book (blocked with `book_has_orders` if it appears in existing orders)                       |
+| `GET`    | `/api/v1/cart`                           | Guest or user | Current cart (guest carts are session-based)                                                          |
+| `POST`   | `/api/v1/cart/items`                     | Guest or user | Add an item to the cart                                                                               |
+| `PATCH`  | `/api/v1/cart/items/:book_id`            | Guest or user | Update an item's quantity                                                                             |
+| `DELETE` | `/api/v1/cart/items/:book_id`            | Guest or user | Remove an item from the cart                                                                          |
+| `GET`    | `/api/v1/orders`                         |  ✅ Required  | Current user's order history                                                                          |
+| `GET`    | `/api/v1/orders/:id`                     |  ✅ Required  | Single order detail (scoped to the caller — never another user's order)                               |
+| `POST`   | `/api/v1/orders`                         |  ✅ Required  | Checkout — converts the current cart into an order                                                    |
+| `GET`    | `/api/v1/users/:username/saved`          |  ✅ Required  | Saved books ("wishlist") for the authenticated user                                                   |
+| `POST`   | `/api/v1/users/:username/saved`          |  ✅ Required  | Save a book                                                                                           |
+| `DELETE` | `/api/v1/users/:username/saved/:book_id` |  ✅ Required  | Remove a saved book                                                                                   |
+| `POST`   | `/api/v1/playground/execute`             |       —       | Sandboxed execution of a Ruby snippet (see [The Ruby Playground](#-the-ruby-playground))              |
+| `POST`   | `/api/v1/playground/lint`                |       —       | RuboCop lint of a Ruby snippet                                                                        |
+| `GET`    | `/welcome`                               |       —       | A hidden, animated easter-egg page — not linked from any menu                                         |
+| `GET`    | `/api`                                   |       —       | Redirects to the Swagger/OpenAPI UI (`/docs/index.html`)                                              |
+| `GET`    | `/up`                                    |       —       | Rails health check                                                                                    |
 
 > `username` in the saved-books routes is the user's email; the caller's own
 > identity (from the JWT) is what's actually used server-side — the URL
@@ -317,11 +332,17 @@ one-command stack or a simple single-host deployment.
    in both), so nothing is lost.
 5. `auth-service` publishes `UserRegisteredEvent` / `UserLoggedInEvent` /
    `LoginFailedEvent` to Kafka on the corresponding actions — fire-and-forget,
-   with a 2-second max block time so a down/unreachable broker can never make
-   authentication itself fail or hang.
-6. Spring Security is fully **stateless** — there is no `HttpSession` on the
-   auth-service side; every request is re-authenticated from the JWT cookie
-   by `JwtAuthenticationFilter`. CSRF protection is disabled there
+   with a 3-second max block time (`KafkaProducerConfig`) so a
+   down/unreachable broker can never make authentication itself fail or hang.
+6. The **API** is stateless — every request is re-authenticated from the JWT
+   cookie by `JwtAuthenticationFilter`, and no `HttpSession` is used for it
+   (`SessionCreationPolicy.STATELESS`). The one exception is the **Google
+   login**: when the redirect starts, `CustomAuthorizationRequestResolver`
+   calls `request.getSession(true)` to remember the optional `redirect_uri`
+   (where to send the browser afterwards), and Spring Security's OAuth2
+   client keeps the pending authorization request in the session too. The
+   session only bridges the round trip through Google; it never carries
+   authentication. CSRF protection is disabled there
    deliberately: with no session-backed CSRF token to protect, and cookie
    auth that can't be forged into a state-changing request without also
    controlling a page on an allowed CORS origin, classic CSRF doesn't apply
@@ -358,6 +379,34 @@ This is **process-level sandboxing, not a full container/VM jail** — it's
 appropriate for a teaching tool with this backend's threat model, but a
 public, high-traffic, multi-tenant deployment of this feature should run it
 behind an actual container or micro-VM sandbox instead.
+
+---
+
+## 🖼️ Book covers
+
+Uploading a cover in the admin panel (`POST`/`PATCH /api/v1/admin/books`,
+`book[cover_image]`) is handled by `Api::V1::Admin::BooksController`, which has
+two storage modes:
+
+- **Cloudinary (recommended for any deployed backend).** Enabled automatically
+  when **all three** of `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY` and
+  `CLOUDINARY_API_SECRET` are set. `app/services/cloudinary_uploader.rb` sends
+  the image to Cloudinary (folder `booknest/covers`) and stores the permanent
+  `https` URL it returns in `books.cover_image_url`. Nothing is kept on the
+  container's disk, so covers survive redeploys.
+- **Local disk (fallback).** If any of the three variables is missing, the file
+  is written to `BookNest/backend/public/uploads/covers/` and an absolute
+  `/uploads/covers/<uuid>.<ext>` URL is stored. The compose file bind-mounts
+  that directory from the host, so it persists locally — but on a host with an
+  ephemeral disk (such as Render) it is wiped on every deploy, and the stored
+  URLs then answer **404**. That is exactly why Cloudinary was added; if you see
+  404s on `/uploads/covers/…` in the logs, configure Cloudinary and re-upload
+  the affected covers.
+
+The three variables are listed in `.env.example` and are passed through by
+`docker-compose.yml`, so putting them in `.env` is enough for the compose stack.
+Covers already stored on Cloudinary keep working if you later switch it off;
+only new uploads change mode.
 
 ---
 
@@ -449,11 +498,11 @@ because Rails does not read `.env` files by itself:
 
 ```bash
 cd BookNest/backend
-set -a; source ../../.env; set +a      # exports DB_*, RAILS_DB_NAME, SECRET_KEY_BASE, ...
+set -a; source ../../.env; set +a    # exports DB_*, RAILS_DB_NAME, SECRET_KEY_BASE, ...
 
-bin/rails db:prepare    # empty DB: create tables + seed. Existing DB: apply pending migrations
-bin/rails db:migrate    # only apply pending migrations
-bin/rails db:seed       # re-run the seeds (safe to repeat, but resets seeded accounts' passwords to your .env values)
+bin/rails db:prepare                 # empty DB: create tables + seed. Existing DB: apply pending migrations
+bin/rails db:migrate                 # only apply pending migrations
+bin/rails db:seed                    # re-run the seeds (safe to repeat, but resets seeded accounts' passwords to your .env values)
 ```
 
 ### 4. Check that it worked
@@ -462,8 +511,8 @@ Open the **SQL Editor** in the Neon Console (or connect with
 `psql "postgresql://USER:PASSWORD@HOST/booknest_shop?sslmode=require"`) and run:
 
 ```sql
-\dt                          -- psql only; lists the shop tables
-SELECT count(*) FROM books;  -- sample catalog after seeding
+\dt                                  -- psql only; lists the shop tables
+SELECT count(*) FROM books;          -- sample catalog after seeding
 ```
 
 Do the same against `booknest_auth` to see the `users` table.
@@ -473,10 +522,9 @@ Do the same against `booknest_auth` to see the `users` table.
 - **Data survives Docker cleanups.** `docker compose down -v` removes only the
   bundle cache and the local SQLite scratch storage — everything in Neon is
   untouched.
-- **Cover images are files, not rows.** Uploaded covers are written to
-  `BookNest/backend/public/uploads/covers/` and only their URL is stored in
-  `books.cover_image_url`. The compose file bind-mounts that directory from
-  the host, so keep it (or back it up) if you upload real covers.
+- **Cover images are files, not rows.** Only their URL is stored in
+  `books.cover_image_url`. Where the file itself lives depends on whether
+  Cloudinary is configured — see [Book covers](#️-book-covers) below.
 - **Cold starts.** On Neon's free tier the database may suspend after a
   period of inactivity, so the first request after a quiet spell can take a
   moment longer while it wakes up.
@@ -499,10 +547,10 @@ This runs Kafka and the combined backend container (Rails + auth-service, see
 project, so create the databases first — see
 [Database & Neon Setup](#️-database--neon-setup).
 
-**1. Create the root `.env`.** Start from `.env.example` (it already targets a
-Neon-backed setup) and make sure it contains the variables below — the ones
-Rails needs (`RAILS_ENV`, `SECRET_KEY_BASE`, `GUEST_*`) are also listed in
-`BookNest/.env.example`:
+**1. Create the root `.env`.** Copy `.env.example` — it already targets Neon and
+lists every variable the compose file reads (including the Rails-only
+`RAILS_ENV`, `SECRET_KEY_BASE`, `GUEST_*` and the optional Cloudinary
+settings). The essential part looks like this:
 
 ```env
 # Neon PostgreSQL
@@ -539,6 +587,11 @@ ADMIN_EMAIL=admin@booknest.local
 ADMIN_PASSWORD=change-me
 GUEST_EMAIL=guest@booknest.local
 GUEST_PASSWORD=change-me
+
+# Book covers (optional) — set all three to store covers on Cloudinary
+CLOUDINARY_CLOUD_NAME=
+CLOUDINARY_API_KEY=
+CLOUDINARY_API_SECRET=
 ```
 
 **2. Start the stack.**
@@ -573,18 +626,19 @@ and `auth-service` creating `users` in Neon; later starts just reconnect.
 Managing the stack once it's up:
 
 ```bash
-docker compose ps               # confirm every container is healthy
-docker compose logs -f          # tail all services' logs
-docker compose logs -f backend  # tail just the combined Rails + auth-service container
-docker compose restart backend  # restart just the combined container (e.g. after an .env change)
-docker compose down             # stop and remove the containers (keeps named volumes)
-docker compose down -v          # ALSO remove volumes: bundle cache and SQLite scratch storage. Data in Neon is never touched
+docker compose ps                # confirm every container is healthy
+docker compose logs -f           # tail all services' logs
+docker compose logs -f backend   # tail just the combined Rails + auth-service container
+docker compose restart backend   # restart just the combined container (e.g. after an .env change)
+docker compose down              # stop and remove the containers (keeps named volumes)
+docker compose down -v           # ALSO remove volumes: bundle cache and SQLite scratch storage. Data in Neon is never touched
 ```
 
-> The frontend is **not** part of this compose file — run it separately:
-> `cd Frontend && npm install && npm run dev` (see the
-> [frontend README](https://github.com/VSCRM/BookNest#readme)), or use the
-> deployed build, which is compiled to talk to this backend.
+> The frontend is **not** part of this compose file — it lives in its own
+> repository. Clone [VSCRM/BookNest](https://github.com/VSCRM/BookNest) and run
+> `npm install && npm run dev` there (see its
+> [README](https://github.com/VSCRM/BookNest#readme)), or use the deployed
+> build, which is compiled to talk to this backend.
 
 > **Don't run this alongside** `auth-service/docker-compose.yml` (a
 > standalone Postgres-only file for running `auth-service` outside Docker)
@@ -627,7 +681,7 @@ Needs a PostgreSQL database. Point it at your Neon `booknest_auth` database
 ```bash
 cd auth-service
 cp .env.example .env        # fill in the Neon DB_* values (DB_SSLMODE=require)
-./mvnw spring-boot:run      # Hibernate creates the users table on first start
+mvn spring-boot:run         # Hibernate creates the users table on first start
 
 # Local Postgres instead of Neon (optional):
 #   docker compose up -d    # Postgres only, on localhost:5433
@@ -635,7 +689,7 @@ cp .env.example .env        # fill in the Neon DB_* values (DB_SSLMODE=require)
 ```
 
 Kafka is optional for local development of `auth-service` alone — event
-publishing fails fast and silently (`max.block.ms: 2000`) if no broker is
+publishing fails fast and silently (`max.block.ms: 3000`) if no broker is
 reachable, so authentication itself keeps working without one.
 
 ---
@@ -644,36 +698,43 @@ reachable, so authentication itself keeps working without one.
 
 Three `.env.example` files exist — one per deployment shape:
 
-- **`.env.example`** (repo root, identical to `auth-service/.env.example`) —
-  used by the combined `docker-compose.yml` stack, which reads one shared
-  `.env` for both processes. Fill in your Neon connection details.
+- **`.env.example`** (repo root) — used by the combined `docker-compose.yml`
+  stack, which reads one shared `.env` for both processes. It is the complete
+  list: Neon connection details, Rails and auth-service settings, seeded
+  accounts and the optional Cloudinary variables.
 - **`auth-service/.env.example`** — used when running `auth-service` on its
-  own (`./mvnw spring-boot:run`), against Neon or a standalone local Postgres.
+  own (`mvn spring-boot:run`), against Neon or a standalone local Postgres.
 - **`BookNest/.env.example`** — used when running the Rails app on its own
   against Neon (`RAILS_ENV=production`).
 
-| Variable                                    | Description                                                                                                              | Example / Default                                                                                     |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
-| `SERVER_PORT`                               | `auth-service`'s HTTP port                                                                                               | `9000`                                                                                                |
-| `JWT_SECRET`                                | **Shared** HS256 signing secret — must be identical on both services                                                     | `openssl rand -hex 32`                                                                                |
-| `JWT_ACCESS_MINUTES`                        | Access-token lifetime                                                                                                    | `15`                                                                                                  |
-| `JWT_REFRESH_DAYS`                          | Refresh-token lifetime                                                                                                   | `7`                                                                                                   |
-| `DB_HOST` / `DB_PORT`                       | PostgreSQL host/port for **both** services — the Neon endpoint host and `5432`                                           | `ep-xxx.eu-central-1.aws.neon.tech` / `5432` (local container: `localhost` / `5433`)                  |
-| `DB_NAME`                                   | `auth-service`'s database name inside the Neon project                                                                   | `booknest_auth`                                                                                       |
-| `RAILS_DB_NAME`                             | Rails' **own, separate** database name inside the same Neon project — must differ from `DB_NAME`                         | `booknest_shop`                                                                                       |
-| `DB_USERNAME` / `DB_PASSWORD`               | Neon role and password (shared by both services)                                                                         | `neondb_owner` / _(from the Neon Console)_                                                            |
-| `DB_SSLMODE`                                | `require` for Neon (mandatory); `disable` only for a local Postgres container                                            | `require` (Neon) / `disable` (local container)                                                        |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuth2 app credentials                                                                                            | _(placeholder values allow the app to start — Google login itself will fail until real ones are set)_ |
-| `FRONTEND_URL`                              | Where `auth-service` redirects back to after OAuth2                                                                      | `http://localhost:5174`                                                                               |
-| `CORS_ALLOWED_ORIGINS`                      | Comma-separated origins allowed to call **both** backends with credentials                                               | `http://localhost:5174,http://localhost:5173,https://vscrm.github.io`                                 |
-| `COOKIE_SECURE`                             | Must be `true` behind HTTPS; `false` only for local HTTP dev                                                             | `false` (local) / `true` (production)                                                                 |
-| `COOKIE_SAME_SITE`                          | `Lax` for same-site local dev; `None` once frontend and backend are on different domains (requires `COOKIE_SECURE=true`) | `Lax` / `None`                                                                                        |
-| `KAFKA_BOOTSTRAP_SERVERS`                   | Broker address `auth-service` publishes events to                                                                        | `kafka:9092` (compose) / `localhost:9092` (standalone)                                                |
-| `SECRET_KEY_BASE`                           | Rails' production secret (no `credentials.yml.enc` in this repo, so this is what production Rails actually needs)        | `openssl rand -hex 64`                                                                                |
-| `RAILS_ENV`                                 | `production` uses PostgreSQL (Neon); `development` uses a local SQLite file                                              | `production` (Neon) / `development`                                                                   |
-| `ADMIN_EMAIL` / `ADMIN_PASSWORD`            | Seeded admin account (same values on both services)                                                                      | `admin@booknest.local` / `admin12345`                                                                 |
-| `ADMIN_ACCOUNTS`                            | Optional: seed several admins as `email1:pass1,email2:pass2` (overrides the pair above)                                  | —                                                                                                     |
-| `GUEST_EMAIL` / `GUEST_PASSWORD`            | Seeded guest/demo account (Rails only)                                                                                   | `guest@booknest.local` / `guest12345`                                                                 |
+| Variable                                                                 | Description                                                                                                                                                 | Example / Default                                                                                     |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `SERVER_PORT`                                                            | `auth-service`'s HTTP port                                                                                                                                  | `9000`                                                                                                |
+| `JWT_SECRET`                                                             | **Shared** HS256 signing secret — must be identical on both services                                                                                        | `openssl rand -hex 32`                                                                                |
+| `JWT_ACCESS_MINUTES`                                                     | Access-token lifetime                                                                                                                                       | `15`                                                                                                  |
+| `JWT_REFRESH_DAYS`                                                       | Refresh-token lifetime                                                                                                                                      | `7`                                                                                                   |
+| `DB_HOST` / `DB_PORT`                                                    | PostgreSQL host/port for **both** services — the Neon endpoint host and `5432`                                                                              | `ep-xxx.eu-central-1.aws.neon.tech` / `5432` (local container: `localhost` / `5433`)                  |
+| `DB_NAME`                                                                | `auth-service`'s database name inside the Neon project                                                                                                      | `booknest_auth`                                                                                       |
+| `RAILS_DB_NAME`                                                          | Rails' **own, separate** database name inside the same Neon project — must differ from `DB_NAME`                                                            | `booknest_shop`                                                                                       |
+| `DB_USERNAME` / `DB_PASSWORD`                                            | Neon role and password (shared by both services)                                                                                                            | `neondb_owner` / _(from the Neon Console)_                                                            |
+| `DB_SSLMODE`                                                             | `require` for Neon (mandatory); `disable` only for a local Postgres container                                                                               | `require` (Neon) / `disable` (local container)                                                        |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`                              | Google OAuth2 app credentials                                                                                                                               | _(placeholder values allow the app to start — Google login itself will fail until real ones are set)_ |
+| `FRONTEND_URL`                                                           | Where `auth-service` redirects back to after OAuth2                                                                                                         | `http://localhost:5174`                                                                               |
+| `CORS_ALLOWED_ORIGINS`                                                   | Comma-separated origins allowed to call **both** backends with credentials                                                                                  | `http://localhost:5174,http://localhost:5173,https://vscrm.github.io`                                 |
+| `COOKIE_SECURE`                                                          | Must be `true` behind HTTPS; `false` only for local HTTP dev                                                                                                | `false` (local) / `true` (production)                                                                 |
+| `COOKIE_SAME_SITE`                                                       | `Lax` for same-site local dev; `None` once frontend and backend are on different domains (requires `COOKIE_SECURE=true`)                                    | `Lax` / `None`                                                                                        |
+| `KAFKA_BOOTSTRAP_SERVERS`                                                | Broker address for a **standalone** `auth-service` (read from `auth-service/.env`). Not used by the compose stack                                           | `localhost:9092` (standalone)                                                                         |
+| `SPRING_KAFKA_BOOTSTRAP_SERVERS`                                         | What `docker-compose.yml` actually sets inside the container (fixed to the `kafka` service); also what to pass to `docker run`                              | `kafka:9092` (compose) / `host:9092` (`docker run`)                                                   |
+| `SECRET_KEY_BASE`                                                        | Rails' production secret (no `credentials.yml.enc` in this repo, so this is what production Rails actually needs)                                           | `openssl rand -hex 64`                                                                                |
+| `RAILS_ENV`                                                              | `production` uses PostgreSQL (Neon); `development` uses a local SQLite file                                                                                 | `production` (Neon) / `development`                                                                   |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD`                                         | Seeded admin account (same values on both services)                                                                                                         | `admin@booknest.local` / `admin12345`                                                                 |
+| `ADMIN_ACCOUNTS`                                                         | Optional: seed several admins as `email1:pass1,email2:pass2` (overrides the pair above)                                                                     | —                                                                                                     |
+| `GUEST_EMAIL` / `GUEST_PASSWORD`                                         | Seeded guest/demo account (Rails only)                                                                                                                      | `guest@booknest.local` / `guest12345`                                                                 |
+| `SHOP_FRONTEND_URL`                                                      | Origin of the React storefront, read by Rails' `shop_frontend_url` helper (currently no view calls it)                                                      | `http://localhost:5174`                                                                               |
+| `CLOUDINARY_CLOUD_NAME` / `CLOUDINARY_API_KEY` / `CLOUDINARY_API_SECRET` | Optional. When **all three** are set, uploaded covers go to Cloudinary; otherwise to `public/uploads/covers` (see [Book covers](#️-book-covers))             | _(empty — local disk)_                                                                                |
+| `PORT`                                                                   | Set by the host, not by you. When set (and not `3000`) the image starts Caddy on it and routes auth paths to `:9000`, the rest to Rails; Puma also reads it | unset locally / e.g. `10000` on Render                                                                |
+| `JAVA_OPTS`                                                              | JVM flags for `auth-service` in the combined container (`docker-compose.yml` passes it through)                                                             | `-Xmx300m`                                                                                            |
+| `RAILS_MAX_THREADS` / `RAILS_MIN_THREADS`                                | Puma thread count and DB pool size; MIN defaults to MAX. Not wired in compose — use `docker run -e` or your host's settings                                 | `5` / same as max                                                                                     |
 
 > **Never** ship the placeholder `JWT_SECRET`, `GOOGLE_CLIENT_SECRET`,
 > `SECRET_KEY_BASE`, or database passwords to a real deployment — they exist
@@ -687,7 +748,7 @@ Three `.env.example` files exist — one per deployment shape:
 
 ```bash
 cd auth-service
-./mvnw test
+mvn test
 ```
 
 Covers controllers (`AuthControllerTest`), services (`UserServiceTest`,
@@ -746,7 +807,7 @@ BookNest_backend/
 │   │   │   │   │   └── AuthController.java                                               # /api/auth/* endpoints (see API table)
 │   │   │   │   ├── domain/
 │   │   │   │   │   ├── AuthProvider.java                                                 # LOCAL / GOOGLE enum
-│   │   │   │   │   ├── Role.java                                                         # CUSTOMER / ADMIN enum
+│   │   │   │   │   ├── Role.java                                                         # USER / ADMIN enum
 │   │   │   │   │   └── User.java                                                         # JPA entity
 │   │   │   │   ├── dto/
 │   │   │   │   │   ├── AuthResponse.java
@@ -819,7 +880,7 @@ BookNest_backend/
 │   │       │   └── AuthServiceApplicationIT.java                                         # End-to-end integration test
 │   │       └── resources/
 │   │           └── application.yml                                                       # Test profile config (in-memory H2)
-│   ├── .env.example                                                                      # Standalone-run config (local Postgres)
+│   ├── .env.example                                                                      # Standalone-run config (Neon by default, local Postgres notes)
 │   ├── .gitignore
 │   ├── docker-compose.yml                                                                # Standalone: optional local Postgres, for offline dev
 │   ├── Dockerfile                                                                        # Standalone auth-service-only image
@@ -861,6 +922,7 @@ BookNest_backend/
 │   │   │   │   └── user.rb                                                               # Local shadow record — identity lives in auth-service
 │   │   │   ├── services/
 │   │   │   │   ├── cart_service.rb                                                       # Add/update/remove/checkout logic
+│   │   │   │   ├── cloudinary_uploader.rb                                                # Uploads book covers to Cloudinary (when configured)
 │   │   │   │   └── jwt_authenticator.rb                                                  # Verifies auth-service's HS256 tokens
 │   │   │   └── views/
 │   │   │       ├── layouts/
@@ -916,10 +978,12 @@ BookNest_backend/
 │   └── .env.example                                                                      # Template for running Rails standalone (PostgreSQL)
 │
 ├── combined/                                                                             # Builds BOTH services into one container
-│   ├── Dockerfile                                                                        # Multi-stage: Maven build → Ruby+JRE runtime
-│   └── entrypoint.sh                                                                     # Clock sync, db:prepare, runs both processes
+│   ├── Caddyfile                                                                         # Reverse proxy used on single-port hosts (Render), when PORT is set
+│   ├── Dockerfile                                                                        # Multi-stage: Maven build → Ruby+JRE+Caddy runtime
+│   └── entrypoint.sh                                                                     # Clock sync, db:prepare, runs both services (+ Caddy when PORT is set)
 │
 ├── .env.example                                                                          # Template for the root combined-stack .env
+├── .gitattributes                                                                        # Line-ending rules (LF everywhere)
 ├── .gitignore
 ├── docker-compose.yml                                                                    # Combined stack: Kafka + backend (+ optional local Postgres)
 ├── LICENSE                                                                               # MIT license
@@ -938,19 +1002,32 @@ container needs any care:
   with `npm run deploy` (see the [frontend README](https://github.com/VSCRM/BookNest#readme)).
   It is compiled against this backend (`VITE_USE_MOCK=false`), not against
   sample data.
-- **Backend — one Docker container.** The root `docker-compose.yml` runs the
-  combined Rails + auth-service container (and Kafka) on any machine with
-  Docker: your own computer or a VPS. Put a reverse proxy (nginx, Caddy, etc.)
-  in front of ports `8080` and `9000` when it should be reachable from the
-  internet, terminate TLS there, and set `COOKIE_SECURE=true`. The container
-  keeps no critical state of its own, so it can be rebuilt or moved freely.
-  Instead of building it yourself you can pull the prebuilt image from
+- **Backend — one Docker container.** Two ways to run it:
+  - _Render (or any host that exposes a single `$PORT`)._ The image already
+    contains a reverse proxy: when `PORT` is set, `combined/entrypoint.sh`
+    starts Caddy on it using `combined/Caddyfile`, sending `/api/auth/*`,
+    `/oauth2/*` and `/login/oauth2/*` to auth-service (`:9000`) and everything
+    else to Rails (`:3000`). TLS is terminated by the platform; the Caddyfile
+    forwards `X-Forwarded-Proto: https` so Google's redirect URI is built with
+    `https`. Nothing to install or configure by hand — just set the variables
+    from [Environment Variables](#️-environment-variables).
+  - _Your own machine or a VPS._ The root `docker-compose.yml` runs the
+    combined container (and Kafka) with ports `8080` (Rails) and `9000`
+    (auth-service) published directly. To expose it to the internet, put your
+    own reverse proxy (nginx, Caddy, …) in front of both ports, terminate TLS
+    there, and set `COOKIE_SECURE=true` — or run the image with `PORT` set and
+    use the built-in Caddy instead.
+
+  The container's disk is **ephemeral on Render**, so configure Cloudinary
+  ([Book covers](#️-book-covers)) or uploaded covers disappear on every deploy.
+  Instead of building the image yourself you can pull the prebuilt one from
   `ghcr.io` — see [Releases & Docker Image](#-releases--docker-image).
+
 - **Database — Neon.** Every persistent record lives in the Neon project
   (`booknest_auth` and `booknest_shop`), which is managed, backed by Neon's own
-  storage, and reachable from wherever the container runs. The only local
-  state worth preserving is the `public/uploads/covers/` folder with uploaded
-  book covers.
+  storage, and reachable from wherever the container runs. Uploaded book
+  covers live on Cloudinary when it is configured; only without it is there
+  local state worth preserving (the `public/uploads/covers/` folder).
 
 A few things to check before going live:
 
@@ -976,7 +1053,7 @@ A few things to check before going live:
 
 ## 📦 Releases & Docker Image
 
-Every release is cut from a git tag (`v1.0`, `v1.1`, …) and comes in two forms: a
+Every release is cut from a git tag (`v<version>`) and comes in two forms: a
 ready-to-run **Docker image** published to the GitHub Container Registry, and —
 optionally — offline **release assets** (a source archive, an image archive and
 checksums) attached to the GitHub Release page. Two files in this repository take
@@ -987,7 +1064,7 @@ care of it: `.github/workflows/docker-publish.yml` and `pack-release.sh`.
 A GitHub Actions workflow runs whenever a GitHub Release is **published**. It checks
 out the tagged commit, builds the combined image from `combined/Dockerfile`, and
 pushes it to `ghcr.io/vscrm/booknest-backend` under two tags: the release tag
-(for example `v1.0`) and `latest`. It authenticates with the built-in
+(`v<version>`) and `latest`. It authenticates with the built-in
 `GITHUB_TOKEN`, so there are no secrets to configure, and it builds from a clean
 checkout, so a local `.env` can never end up inside the image. Build layers are
 cached between runs to keep repeat releases fast.
@@ -1006,19 +1083,19 @@ Docker running:
 
 ```bash
 chmod +x pack-release.sh     # once
-./pack-release.sh 1.0
+./pack-release.sh <version>
 
 # Building on Apple Silicon for a regular Linux server?
-PLATFORM=linux/amd64 ./pack-release.sh 1.0
+PLATFORM=linux/amd64 ./pack-release.sh <version>
 ```
 
-It writes three files to `release-assets/` (add that folder to `.gitignore`):
+It writes three files to `release-assets/` (already listed in `.gitignore`):
 
-| File                                       | Purpose                                                                                                     |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| `BookNest-backend-v1.0-source.tar.gz`      | Tracked source files at tag `v1.0` (or at `HEAD` if the tag doesn't exist yet) — no `.env`, no build output |
-| `booknest-backend-1.0-docker-image.tar.gz` | The combined image, restored with `docker load`                                                             |
-| `SHA256SUMS.txt`                           | Checksums for both archives (`sha256sum -c SHA256SUMS.txt` verifies them)                                   |
+| File                                             | Purpose                                                                                                                      |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `BookNest-backend-v<version>-source.tar.gz`      | Tracked source files at tag `v<version>` (the script creates the tag first if it doesn't exist) — no `.env`, no build output |
+| `booknest-backend-<version>-docker-image.tar.gz` | The combined image, restored with `docker load`                                                                              |
+| `SHA256SUMS.txt`                                 | Checksums for both archives (`sha256sum -c SHA256SUMS.txt` verifies them)                                                    |
 
 Before saving the image the script checks that no `/rails/.env` was baked into it
 and stops with an error if one was. It also warns about uncommitted changes and
@@ -1028,23 +1105,23 @@ the registry image instead of attaching the archive.
 ### Cutting a release
 
 1. Commit and push everything to `main`, including the two files above.
-2. Optionally run `./pack-release.sh 1.0` to create the offline assets.
-3. On GitHub open **Releases → Draft a new release**, create the tag `v1.0` on
+2. Optionally run `./pack-release.sh <version>` to create the offline assets.
+3. On GitHub open **Releases → Draft a new release**, create the tag `v<version>` on
    publish, paste the release notes, drop the files from `release-assets/` into
    **Attach binaries**, and click **Publish release**.
 4. Watch the **Actions** tab. When the run turns green, the image is available as
-   `ghcr.io/vscrm/booknest-backend:v1.0`.
+   `ghcr.io/vscrm/booknest-backend:v<version>`.
 
 ### Running the published image
 
 ```bash
-docker pull ghcr.io/vscrm/booknest-backend:v1.0
+docker pull ghcr.io/vscrm/booknest-backend:v<version>
 
 docker run -d --name booknest_backend --restart unless-stopped \
   --env-file .env \
   -p 8080:3000 -p 9000:9000 \
   --cap-add SYS_TIME \
-  ghcr.io/vscrm/booknest-backend:v1.0
+  ghcr.io/vscrm/booknest-backend:v<version>
 ```
 
 A few details to keep in mind:
@@ -1058,11 +1135,16 @@ A few details to keep in mind:
 - Kafka is optional here: without a broker authentication keeps working, the events
   just aren't published. With a broker add
   `-e SPRING_KAFKA_BOOTSTRAP_SERVERS=host:9092`.
-- Uploaded book covers live on the container's filesystem; mount a folder to keep
-  them, e.g. `-v "$(pwd)/covers:/rails/public/uploads/covers"`.
+- Book covers: pass the three `CLOUDINARY_*` variables (they are in `.env`) and
+  covers are stored on Cloudinary. Without them they live on the container's
+  filesystem; mount a folder to keep them, e.g.
+  `-v "$(pwd)/covers:/rails/public/uploads/covers"`.
+- On a host that provides `PORT`, add `-e PORT=<port>` and publish that port
+  instead of `8080`/`9000`: the image's built-in Caddy then serves both services
+  on it.
 - To run from the offline archive instead, use `docker load -i
-booknest-backend-1.0-docker-image.tar.gz` and start the local image
-  `booknest-backend:1.0` with the same `docker run` options. (The script tags the
+booknest-backend-<version>-docker-image.tar.gz` and start the local image
+  `booknest-backend:<version>` with the same `docker run` options. (The script tags the
   local image with the plain version number, while the registry tags follow the git
   tag, including the leading `v`.)
 

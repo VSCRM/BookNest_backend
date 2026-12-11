@@ -1,0 +1,17 @@
+# Normalise line endings: LF in the repository and in checkouts, so files
+# never mix CRLF and LF (Windows editors, shell scripts inside the image).
+* text=auto eol=lf
+
+# Shell scripts and Docker files must stay LF or the container fails to start
+# ("bad interpreter: /bin/bash^M").
+*.sh text eol=lf
+Dockerfile text eol=lf
+Caddyfile text eol=lf
+
+# Binary files: never touch.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gz binary
+*.zip binary

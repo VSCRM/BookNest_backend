@@ -10,10 +10,8 @@ module Api
       # `booknest_jwt` cookie, which needs cookies/session support that
       # ActionController::API does not provide.
       #
-      # This is intentionally a separate controller from the legacy
-      # /rubyback/admin/books (::Admin::BooksController, server-rendered ERB) —
-      # that one keeps working unchanged for the hidden legacy site; this one
-      # exists purely so the React SPA has something to POST/PATCH/DELETE to.
+      # JSON-only: it exists purely so the React SPA has something to
+      # POST/PATCH/DELETE to (the old server-rendered /rubyback admin is gone).
       class BooksController < ApplicationController
         skip_before_action :verify_authenticity_token, raise: false
         before_action :require_login_json!
@@ -90,9 +88,11 @@ module Api
         end
 
         # Handles the optional uploaded cover image (multipart `book[cover_image]`).
-        # Stores it under public/uploads/covers and points cover_image_url at an
-        # absolute URL (relative paths would fail the frontend's Zod `.url()`
-        # check and wouldn't work from a different origin either).
+        # Uploads it to Cloudinary when CLOUDINARY_CLOUD_NAME/API_KEY/API_SECRET
+        # are all set (permanent URL), otherwise stores it under
+        # public/uploads/covers (lost on hosts with an ephemeral disk). Either
+        # way cover_image_url ends up an absolute URL (relative paths would fail
+        # the frontend's Zod `.url()` check and wouldn't work cross-origin).
         # `book[remove_cover_image]=true` clears an existing image back to the
         # frontend's default placeholder without uploading a new one.
         def assign_cover_image!(book)

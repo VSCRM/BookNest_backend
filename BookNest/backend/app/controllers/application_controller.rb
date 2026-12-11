@@ -47,11 +47,11 @@ class ApplicationController < ActionController::Base
   # Identity now lives in the Spring Boot auth-service. The primary path
   # is the `booknest_jwt` cookie it issues; a valid token is enough to
   # find-or-create the matching local shadow User (see User model comment)
-  # and keep its role in sync with the JWT's "role" claim. Falls back to
-  # the legacy Rails session (used only by the handful of pre-existing/
-  # seeded accounts, e.g. the admin) when no JWT cookie is present.
+  # and keep its role in sync with the JWT's "role" claim. There is no other
+  # login path: Rails never sets a session user, so without a valid JWT
+  # cookie the caller is simply a guest.
   def current_user
-    @current_user ||= user_from_jwt || user_from_session
+    @current_user ||= user_from_jwt
   end
 
   def user_from_jwt
@@ -88,9 +88,5 @@ class ApplicationController < ActionController::Base
 
     user.update!(name: name, role: role) if user.name != name || user.role != role
     user
-  end
-
-  def user_from_session
-    User.find_by(id: session[:user_id])
   end
 end

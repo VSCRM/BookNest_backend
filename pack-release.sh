@@ -1,32 +1,33 @@
 #!/usr/bin/env bash
 #
 # pack-release.sh — builds everything to attach to a GitHub Release:
-#   0. git tag v<VERSION> (created on the current commit if it does not exist yet)
+#   0. git tag v<version> (created on the current commit if it does not exist yet)
 #   1. source archive (.tar.gz, tracked files only — no .env, no build output)
 #   2. Docker image archive (.tar.gz, loadable with `docker load`)
 #   3. SHA-256 checksums for both
 #
 # Run from the repository root (next to docker-compose.yml):
-#   ./pack-release.sh 1.1.1
+#   ./pack-release.sh <version>
 #
 # Optional environment variables:
 #   PLATFORM=linux/amd64   build for a specific CPU architecture (e.g. on an Apple
 #                          Silicon Mac when the target is a regular Linux server)
-#   PUSH_TAG=1             also push the tag to GitHub:  git push origin v<VERSION>
+#   PUSH_TAG=1             also push the tag to GitHub:  git push origin v<version>
 #   GH_RELEASE=1           also publish a GitHub Release for the tag with the built
 #                          files attached (needs the GitHub CLI `gh`, logged in).
 #                          Publishing a release triggers the "Publish Docker image"
-#                          workflow, which pushes ghcr.io/vscrm/booknest-backend:v<VERSION>.
+#                          workflow, which pushes ghcr.io/vscrm/booknest-backend:v<version>.
 #
-# Examples:
-#   ./pack-release.sh 1.1.1                           # tag locally + build files
-#   PUSH_TAG=1 ./pack-release.sh 1.1.1                # + push the tag
-#   PUSH_TAG=1 GH_RELEASE=1 ./pack-release.sh 1.1.1   # + publish the release
+# Examples (<version> is the release number you pass in; a leading "v" is
+# accepted and stripped):
+#   ./pack-release.sh <version>                           # tag locally + build files
+#   PUSH_TAG=1 ./pack-release.sh <version>                # + push the tag
+#   PUSH_TAG=1 GH_RELEASE=1 ./pack-release.sh <version>   # + publish the release
 
 set -euo pipefail
 
 VERSION="${1:-1.0}"
-VERSION="${VERSION#v}"                       # accept both "1.1.1" and "v1.1.1"
+VERSION="${VERSION#v}"                       # accept both "<version>" and "v<version>"
 TAG="v${VERSION}"
 IMAGE="booknest-backend:${VERSION}"
 GHCR_IMAGE="ghcr.io/vscrm/booknest-backend:${TAG}"

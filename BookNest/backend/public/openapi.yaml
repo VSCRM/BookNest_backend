@@ -195,7 +195,8 @@ paths:
           description: 'Not authenticated: {"error":"not_authenticated"}'
     post:
       summary: Place an order (checkout the current cart)
-      description: Does not require login — a guest can also place an order.
+      description: Requires login — the order is attached to the authenticated user. A guest gets 401.
+      security: [{jwtCookieAuth: []}]
       tags: [Orders (JSON API)]
       responses:
         "201":
@@ -203,6 +204,8 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/OrderDetail"}
+        "401":
+          description: 'Not authenticated: {"error":"not_authenticated"}'
         "422":
           description: 'Empty cart: {"error":"cart_empty"}'
 

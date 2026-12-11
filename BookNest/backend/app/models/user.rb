@@ -5,11 +5,10 @@
 # (see JwtAuthenticator + ApplicationController#current_user), purely so
 # carts and orders have a local foreign key to attach to.
 #
-# has_secure_password(validations: false): Rails-issued passwords are no
-# longer the primary credential path, so a JWT-authenticated shadow user
-# (no password at all) must still be a valid, persistable record. The
-# password/bcrypt machinery is kept only for the small number of
-# pre-existing/seeded accounts (e.g. the admin) that still log in locally.
+# has_secure_password(validations: false): nobody logs in to Rails with a
+# password any more (there is no login route and no session user). The
+# bcrypt machinery only stores a random, unusable hash on each shadow row
+# so the password_digest column is never left empty.
 class User < ApplicationRecord
   has_secure_password validations: false
 

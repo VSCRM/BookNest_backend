@@ -60,17 +60,11 @@ spring:
 
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:kafka:9092}
-    producer:
-      properties:
-        # KafkaTemplate#send() looks async, but the very first call on a
-        # given topic blocks the calling thread until it fetches partition
-        # metadata from the broker — for up to max.block.ms (60s default!).
-        # AuthEventPublisher is invoked synchronously from AuthController
-        # before the HTTP response is built, so with no local broker running
-        # that 60s block was stalling every register/login request well past
-        # any reasonable client-side timeout. Fail fast instead: auth must
-        # keep working even when Kafka is down (see AuthEventPublisher).
-        max.block.ms: 2000
+  # Producer timeouts (max.block.ms = 3000, etc.) are NOT configured here:
+  # KafkaProducerConfig builds the ProducerFactory by hand, so Spring Boot's
+  # spring.kafka.producer.* properties are never applied to it. Change them
+  # in KafkaProducerConfig. AuthEventPublisher is called synchronously, so
+  # keep max.block.ms short — auth must keep working when Kafka is down.
 
 booknest:
   jwt:

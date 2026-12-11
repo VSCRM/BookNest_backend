@@ -15,14 +15,14 @@
 #                       specific skew is no longer possible. The container
 #                       also self-syncs against real-world time on startup.
 #
-# The frontend (Frontend/) is still NOT part of
-# this file — run them yourself:
-#   cd ../Frontend && npm install && npm run dev   # http://localhost:5174/
+# The frontend is NOT part of this file — it lives in its own repository
+# (https://github.com/VSCRM/BookNest). Clone it and run it yourself:
+#   npm install && npm run dev   # http://localhost:5174/
 #
 # Before first run:
-#   cp BookNest/.env.example .env
-#   # then also copy the Google OAuth / EmailJS values you were using in
-#   # auth-service/.env into that same root .env (see the vars below).
+#   cp .env.example .env
+#   # then fill in the Neon connection details and the secrets (the file
+#   # lists every variable this compose file reads).
 #
 # Start:
 #   docker compose up --build
@@ -53,7 +53,7 @@ services:
       retries: 10
 
   kafka:
-    image: apache/kafka:latest
+    image: apache/kafka:4.0.0
     container_name: booknest_kafka
     restart: unless-stopped
     ports:
@@ -93,9 +93,8 @@ services:
       TZ: Europe/Kyiv
 
       # ── Rails (BookNest/backend) ──────────────────────────────────────
-      # Was hardcoded to "development" — couldn't be overridden without
-      # editing this file. Now settable via .env, still defaults the same.
-      RAILS_ENV: ${RAILS_ENV}
+      # production = PostgreSQL (Neon); development = local SQLite file.
+      RAILS_ENV: ${RAILS_ENV:-production}
       # This repo has no config/credentials.yml.enc, so a RAILS_MASTER_KEY
       # would decrypt nothing — SECRET_KEY_BASE is what production Rails
       # actually needs (takes priority over credentials when set directly,
@@ -112,8 +111,19 @@ services:
       # Takes priority over ADMIN_EMAIL/ADMIN_PASSWORD above when set (see
       # BookNest/backend/db/seeds.rb and auth-service's AdminSeeder.java).
       ADMIN_ACCOUNTS: ${ADMIN_ACCOUNTS}
-      GUEST_EMAIL: ${GUEST_EMAIL}
-      GUEST_PASSWORD: ${GUEST_PASSWORD}
+      GUEST_EMAIL: ${GUEST_EMAIL:-guest@booknest.local}
+      GUEST_PASSWORD: ${GUEST_PASSWORD:-guest12345}
+      # Origin of the React storefront, read by Rails' shop_frontend_url helper.
+      SHOP_FRONTEND_URL: ${SHOP_FRONTEND_URL:-http://localhost:5174}
+      # Book covers: when ALL THREE Cloudinary variables are set, uploaded
+      # covers go to Cloudinary (permanent https URLs). Otherwise Rails
+      # falls back to public/uploads/covers, which is bind-mounted below
+      # but is wiped on hosts with an ephemeral disk (e.g. Render deploys).
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+      # JVM flags for auth-service (see combined/entrypoint.sh).
+      JAVA_OPTS: ${JAVA_OPTS:--Xmx300m}
 
       # ── auth-service (Spring) ─────────────────────────────────────────
       SERVER_PORT: 9000

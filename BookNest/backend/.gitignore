@@ -33,9 +33,6 @@
 ### User-uploaded files served from public (covers, etc.) ###
 /public/uploads/
 
-### Generated Swagger/API docs output (if regenerated, not source) ###
-/public/docs/
-
 ### Ignore assets ###
 /node_modules
 /app/assets/builds/*
